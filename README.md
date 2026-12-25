@@ -1,191 +1,118 @@
-# dns-doh - DoH3-прокси для MikroTik
+# DNS-прокси для MikroTik
 
-Контейнер для роутера MikroTik: принимает обычные DNS-запросы на порту 53 и
-отправляет их наружу в шифрованном виде по **DoH3** (DNS-over-HTTP/3) с откатом
-на DoH2. Нужен потому, что встроенный DoH в RouterOS ограничен: один сервер, без
-HTTP/3, без балансировки.
+Клиенты используют DNS роутера. RouterOS передаёт запросы контейнеру по TCP/UDP 53. Внутри сети этот участок не шифруется. Контейнер кэширует ответы и выбирает одного из двух быстрых операторов среди Google, Cloudflare, Quad9 и NextDNS.
 
-## Что он делает
+Для каждого оператора dnscrypt-proxy сначала пробует HTTP/3 по UDP 443, при недоступности использует HTTP/2 по TCP 443. Оставьте оба транспорта открытыми. Повторная попытка HTTP/3 может задержаться на 30 минут или до перезапуска. IP операторов заданы в [конфигурации](dnscrypt-proxy.toml). При полной потере DoH и включённых фильтрах новые внешние имена не разрешаются.
 
-- Шифрует DNS-запросы: провайдер и посторонние в сети не видят, какие сайты ты открываешь.
-- Работает по **DoH3 (HTTP/3 поверх QUIC)** — быстрее и устойчивее к потерям пакетов, чем обычный DoH по TCP. Если HTTP/3 недоступен, автоматически падает на DoH2.
-- Держит **несколько DoH-операторов сразу** и балансирует между двумя самыми быстрыми — если один тормозит или лежит, запросы идут к другим.
-- Кэширует ответы — повторные запросы отвечаются мгновенно, без обращения наружу.
+## 1. Выбрать платформу и собрать образ
 
-Список операторов и все настройки — в файле `dnscrypt-proxy.toml`. Это
-единственное место, где что-то меняется; контейнер сам ничего не хардкодит.
-Чтобы добавить или убрать оператора — правишь этот файл, а не образ.
+Нужны RouterOS 7 с пакетом `container` той же версии, что и система, и правильное время для TLS. В терминале RouterOS выполните следующие команды.
 
-## Что понадобится
-
-- MikroTik с поддержкой контейнеров (arm, arm64 или x86) и установленным пакетом `container`.
-- Внешний диск (USB-флешка или SSD). **Контейнеры нежелательно держать на встроенной памяти роутера из-за быстрого износа nand-памяти** - только на внешнем диске, отформатированном в **ext4**.
-- Компьютер с установленным Docker (для сборки образа).
-
-## Сборка образа
-
-Образ собирается под архитектуру роутера. RB5009, hAP ax и другие на
-ARM64 - это `linux/arm64`. Старые ARM-устройства - `linux/arm`. x86 - `linux/amd64`.
-
-Поместить `Dockerfile` и `dnscrypt-proxy.toml` в одну папку и из неё выполнить (пример
-для ARM64 - подставить свою платформу):
-
-```bash
-docker buildx build \
-  --platform linux/arm64 \
-  --provenance=false --sbom=false \
-  -t dns-doh:local \
-  --output type=oci,dest=dns-doh-local.tar \
-  .
-```
-
-Флаги `--provenance=false --sbom=false` обязательны - без них RouterOS не сможет
-импортировать образ (падает с ошибкой про манифест). На выходе - файл
-`dns-doh-local.tar`, его и заливаем на роутер.
-
-| Устройство | `--platform` |
-|---|---|
-| RB5009, hAP ax², большинство новых | `linux/arm64` |
-| Старые ARM (hEX, hAP ac²) | `linux/arm` |
-| x86 / CHR | `linux/amd64` |
-
-## Установка на роутер
-
-Ниже - минимальный путь. Команды выполняются в терминале RouterOS (WinBox →
-New Terminal, или SSH). Пути и имена (диск, veth) подставь свои - как их узнать,
-написано по ходу.
-
-**0. Убедись, что режим контейнеров включён.**
-
-```
+```routeros
+/system/resource/print
+/system/package/print
 /system/device-mode/print
 ```
 
-В строке `container` должно быть `yes`. Если `no` — включение требует физического
-доступа к роутеру (нажатие кнопки reset или холодная перезагрузка):
-`/system/device-mode/update container=yes` и дальше по подсказке команды.
+Выберите платформу по полям `architecture-name` и `cpu` роутера. Архитектура компьютера для сборки может отличаться.
 
-**1. Подготовь флешку (ext4).** Найди её слот:
+| RouterOS и процессор | Docker Buildx `--platform` |
+|---|---|
+| `arm` с ARMv7 | `linux/arm/v7` |
+| `arm64` | `linux/arm64` |
+| `x86_64` или 64-битная x86-система, включая CHR на x86-64 | `linux/amd64` |
+| `x86` с 32-битной средой контейнеров (i686) | `linux/386` |
 
-```
-/disk/print
-```
+Для x86 уточните разрядность среды RouterOS перед выбором образа.
 
-Запомни имя слота (обычно `usb1`). Отформатируй в ext4 (**сотрёт всё на флешке**):
+**Исключение для ARM.** Устройства с EN7562CT требуют ARMv5. Текущий образ Alpine для них не подходит. Для MIPSBE, MMIPS, SMIPS, TILE и PowerPC пакет [Container](https://help.mikrotik.com/docs/spaces/ROS/pages/84901929/Container) недоступен.
 
-```
-/disk/format usb1 file-system=ext4 label=cnt mbr-partition-table=yes
-```
+Если режим контейнеров отключён, выполните `/system/device-mode/update container=yes` и следуйте подсказке RouterOS. На физических устройствах потребуется подтверждение у роутера.
 
-После форматирования посмотри, как назвался раздел - он и есть рабочий путь:
+На компьютере с Docker Buildx замените `PLATFORM` значением из таблицы и выполните команду в каталоге проекта. Для каждого устройства нужен архив с одной подходящей платформой.
 
-```
-/file/print
-```
-
-С таблицей разделов раздел обычно называется `usb1-part1`. Дальше в командах
-используется он — подставь своё имя, если отличается.
-
-**2. Создай папки на флешке** - под конфиг и под временную распаковку
-(папку для самого контейнера создавать **не нужно**, RouterOS сделает её сам):
-
-```
-/file/add name=usb1-part1/config type=directory
-/file/add name=usb1-part1/tmp type=directory
+```sh
+docker buildx build --platform PLATFORM --no-cache --provenance=false --sbom=false --output type=oci,dest=dns-doh-local.tar .
 ```
 
-**3. Залей файлы.** Через WinBox (меню Files, перетащить мышкой):
+## 2. Выделить каталог на накопителе
 
-- `dns-doh-local.tar` - в корень роутера.
-- `dnscrypt-proxy.toml` - в папку `usb1-part1/config`.
+На одном разделе USB-диска ext4 создайте отдельный каталог для каждого контейнера. Для DNS-прокси используйте `doh/`. Другие контейнеры размещайте рядом, каждый со своим каталогом конфигурации и `root-dir`. Переразбивать диск не нужно.
 
-Уведи распаковку контейнеров на флешку (чтобы не изнашивать встроенную память):
+Проверьте путь через `/file/print` и замените `usb1-part1` на имя своего раздела. Подойдёт и другой постоянный диск, включая виртуальный диск CHR. Создайте только отсутствующие каталоги.
 
+```routeros
+/file/add name=usb1-part1/doh type=directory
+/file/add name=usb1-part1/doh/config type=directory
+/file/add name=usb1-part1/doh/tmp type=directory
+/container/config/print
 ```
-/container/config/set tmpdir=usb1-part1/tmp
+
+Через Files в WinBox загрузите архив и конфигурацию по указанным путям.
+
+- `usb1-part1/doh/dns-doh-local.tar`
+- `usb1-part1/doh/config/dnscrypt-proxy.toml`
+
+**Параметр `tmpdir` общий для всех контейнеров RouterOS.** Если он уже указывает на внешний диск, оставьте его без изменений. Чтобы использовать `doh/tmp` только на время импорта, запишите прежнее значение, дождитесь завершения других импортов и выполните команду ниже.
+
+```routeros
+/container/config/set tmpdir=usb1-part1/doh/tmp
 ```
 
-**4. Настрой сеть контейнера** — виртуальный интерфейс `veth` с адресом.
-Если у тебя уже есть настроенный veth (проверь `/interface/veth/print`) -
-пропусти этот шаг и используй его имя. Если нет:
+## 3. Создать сеть и запустить
 
-```
-/interface/veth/add name=veth-doh address=192.168.1.2/24 gateway=192.168.1.1
+Пример для свободной подсети `10.255.53.0/30`. При обновлении сохраните старый образ и TOML. Используйте отдельные имена и новый root-dir, не перезаписывайте работающий контейнер.
+
+```routeros
 /interface/bridge/add name=doh-bridge
-/ip/address/add address=192.168.1.1/24 interface=doh-bridge
+/ip/address/add address=10.255.53.1/30 interface=doh-bridge
+/interface/veth/add name=veth-doh address=10.255.53.2/30 gateway=10.255.53.1
 /interface/bridge/port/add bridge=doh-bridge interface=veth-doh
-/ip/firewall/nat/add chain=srcnat action=masquerade src-address=192.168.1.0/24
 ```
 
-Адрес `192.168.1.2` - это адрес, по которому контейнер будет отвечать на DNS.
-Можешь взять другой, лишь бы он не пересекался с твоей основной сетью.
+**До запуска** настройте изоляцию контейнера и NAT. Монтируйте в контейнер только `doh/config`. Каталог `doh/root` для файловой системы контейнера создаст RouterOS.
 
-**5. Опиши, куда монтировать конфиг** - «mount list» связывает папку на флешке
-с папкой `/config` внутри контейнера:
-
-```
-/container/mounts/add list=dns-config src=usb1-part1/config dst=/config
-```
-
-**6. Импортируй контейнер:**
-
-```
-/container/add file=dns-doh-local.tar interface=veth-doh root-dir=usb1-part1/dns-doh mountlists=dns-config logging=yes start-on-boot=yes
-```
-
-- `file=` - имя tar в корне роутера.
-- `interface=` - имя твоего veth из шага 4.
-- `mountlists=` - имя из шага 5 (`dns-config`).
-- `root-dir=` - папка на флешке, куда распакуется контейнер (RouterOS создаст её сам).
-
-Контейнер распакуется, но **сам не запустится**. Дождись `status=stopped`:
-
-```
+```routeros
+/container/mounts/add list=doh-config src=usb1-part1/doh/config dst=/config
+/container/add name=dns-doh file=usb1-part1/doh/dns-doh-local.tar interface=veth-doh root-dir=usb1-part1/doh/root mountlists=doh-config logging=yes start-on-boot=no
 /container/print
 ```
 
-**7. Запусти и проверь лог:**
+Дождитесь `stopped`. Если временно меняли `tmpdir`, верните прежнее значение до импорта других контейнеров. Запустите DNS-прокси и проверьте лог.
 
-```
-/container/start 0
+```routeros
+/container/start [find where name="dns-doh"]
 /log/print where topics~"container"
 ```
 
-В логе должно появиться, что поднялись все операторы из конфига и строка
-`dnscrypt-proxy is ready - live servers: N`. Пока этого нет — дальше не иди.
+При доступности всех операторов появится `live servers: 4`. До переключения проверьте прямой запрос:
 
-**8. Переключи роутер на свой DNS:**
-
+```routeros
+:put [:resolve domain-name=example.com server=10.255.53.2]
 ```
-/ip/dns/set servers=192.168.1.2
+
+## 4. Переключить сеть
+
+1. Сохраните исходные настройки. Разрешите доступ к DNS роутера по TCP и UDP на порту 53 только из доверенных сетей.
+2. Проверьте `/ip/dns/print`, VPN и локальные зоны. Отключите получение посторонних DNS на WAN, включая DHCP, PPPoE и IPv6. Команда ниже заменяет текущий DNS и отключает встроенный DoH.
+3. Выполните в терминале:
+
+```routeros
+/ip/dns/set servers=10.255.53.2 use-doh-server="" allow-remote-requests=yes
 /ip/dns/cache/flush
-/resolve example.com
+:put [:resolve example.org]
 ```
 
-Если `/resolve` вернул адрес - готово. Роутер и вся сеть за ним резолвят через
-шифрованный DoH3.
+Выдайте клиентам LAN-адрес роутера через DHCP и IPv6 RA/RDNSS, обновите аренды. Проверьте с клиента разрешение имён через роутер.
 
-## Если что-то пошло не так
+**Необязательно.** Если все клиенты должны использовать DNS роутера, заблокируйте в цепочке `forward` прямые запросы клиентов к внешним DNS по TCP и UDP на порт 53. Если рабочий VPN использует собственные DNS-серверы, пропустите этот шаг или добавьте для них исключения.
 
-Верни роутеру обычные DNS-серверы - сеть продолжит работать, пока разбираешься
-с контейнером:
+Включите автозапуск и перезапуск при сбое с лимитом в 5 попыток за минуту.
 
-```
-/ip/dns/set servers=1.1.1.1,9.9.9.9
-/ip/dns/cache/flush
+```routeros
+/container/set [find where name="dns-doh"] start-on-boot=yes restart-policy=on-failure restart-max-count=5 restart-interval=1m
 ```
 
-Смотреть, что происходит в контейнере: `/log/print where topics~"container"`.
-Перезапустить: `/container/stop 0` затем `/container/start 0`.
+Проверьте запуск после перезагрузки с подключённым диском. Для изменения TOML остановите контейнер командой `/container/stop [find where name="dns-doh"]`, замените файл на диске и запустите снова. При смене IP операторов обновите список `doh-upstream`.
 
-## Правка конфига
-
-Меняешь `dnscrypt-proxy.toml` (добавить/убрать оператора, поправить кэш),
-заливаешь новый файл в `usb1-part1/config`, затем перезапускаешь контейнер:
-
-```
-/container/stop 0
-/container/start 0
-```
-
-Пересобирать образ для этого не нужно - конфиг лежит на флешке отдельно от образа.
+[Документация MikroTik](https://help.mikrotik.com/docs/spaces/ROS/pages/84901929/Container)

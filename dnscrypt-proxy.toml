@@ -1,4 +1,4 @@
-listen_addresses = ['[::]:53']
+listen_addresses = ['0.0.0.0:53']
 max_clients = 250
 
 server_names = ['cloudflare', 'google', 'quad9', 'nextdns']
@@ -8,6 +8,7 @@ ipv6_servers = false
 dnscrypt_servers = false
 doh_servers = true
 
+# Prefer HTTP/3 per resolver, with HTTPS over TCP as fallback.
 http3 = true
 http3_probe = true
 
@@ -21,10 +22,11 @@ cache_max_ttl = 86400
 cache_neg_min_ttl = 60
 cache_neg_max_ttl = 600
 
-bootstrap_resolvers = ['9.9.9.9:53', '8.8.8.8:53']
+# All four stamps carry an IPv4 address. Never bootstrap via public DNS.
+bootstrap_resolvers = []
 ignore_system_dns = true
 netprobe_timeout = 60
-netprobe_address = '9.9.9.9:53'
+netprobe_address = '1.1.1.1:443'
 
 block_unqualified = true
 block_undelegated = true
@@ -33,18 +35,17 @@ reject_ttl = 10
 [static]
 
   [static.cloudflare]
-  # 1.1.1.1 — nolog, nofilter
+  # 1.1.1.1 - cloudflare-dns.com
   stamp = 'sdns://AgcAAAAAAAAABzEuMS4xLjEAEmNsb3VkZmxhcmUtZG5zLmNvbQovZG5zLXF1ZXJ5'
 
   [static.google]
-  # 8.8.8.8 — logs (operational), nofilter
+  # 8.8.8.8 - dns.google
   stamp = 'sdns://AgUAAAAAAAAABzguOC44LjgACmRucy5nb29nbGUKL2Rucy1xdWVyeQ'
 
   [static.quad9]
-  # 9.9.9.9 — nolog, malware filtering + DNSSEC
+  # 9.9.9.9 - dns.quad9.net (malware filtering)
   stamp = 'sdns://AgMAAAAAAAAABzkuOS45LjkADWRucy5xdWFkOS5uZXQKL2Rucy1xdWVyeQ'
 
   [static.nextdns]
-  # dns.nextdns.io — no hard-coded IP: bootstrap resolves to the nearest
-  # ultralow PoP (geo-steered, usually faster than the anycast IP)
-  stamp = 'sdns://AgcAAAAAAAAAAAAOZG5zLm5leHRkbnMuaW8KL2Rucy1xdWVyeQ'
+  # 45.90.28.0 - dns.nextdns.io (public, no profile ID)
+  stamp = 'sdns://AgcAAAAAAAAACjQ1LjkwLjI4LjAADmRucy5uZXh0ZG5zLmlvCi9kbnMtcXVlcnk'
