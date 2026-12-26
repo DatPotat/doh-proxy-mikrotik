@@ -1,14 +1,14 @@
 listen_addresses = ['0.0.0.0:53']
 max_clients = 250
 
-server_names = ['cloudflare', 'google', 'quad9', 'nextdns']
+server_names = ['cloudflare', 'google', 'quad9', 'nextdns', 'opendns']
 
 ipv4_servers = true
 ipv6_servers = false
 dnscrypt_servers = false
 doh_servers = true
 
-# Prefer HTTP/3 per resolver, with HTTPS over TCP as fallback.
+# Для каждого сервера сначала пробуем HTTP/3, при неудаче используем HTTPS поверх TCP.
 http3 = true
 http3_probe = true
 
@@ -17,16 +17,16 @@ lb_estimator = true
 
 cache = true
 cache_size = 4096
-cache_min_ttl = 2400
+cache_min_ttl = 60
 cache_max_ttl = 86400
 cache_neg_min_ttl = 60
 cache_neg_max_ttl = 600
 
-# All four stamps carry an IPv4 address. Never bootstrap via public DNS.
+# Все DNS-штампы содержат IPv4-адреса, поэтому при запуске не запрашиваем их через публичные DNS-серверы.
 bootstrap_resolvers = []
 ignore_system_dns = true
-netprobe_timeout = 60
-netprobe_address = '1.1.1.1:443'
+netprobe_timeout = 15
+netprobe_address = '1.1.1.1:443,8.8.8.8:443,9.9.9.9:443'
 
 block_unqualified = true
 block_undelegated = true
@@ -43,9 +43,13 @@ reject_ttl = 10
   stamp = 'sdns://AgUAAAAAAAAABzguOC44LjgACmRucy5nb29nbGUKL2Rucy1xdWVyeQ'
 
   [static.quad9]
-  # 9.9.9.9 - dns.quad9.net (malware filtering)
+  # 9.9.9.9 - dns.quad9.net (блокировка вредоносных доменов)
   stamp = 'sdns://AgMAAAAAAAAABzkuOS45LjkADWRucy5xdWFkOS5uZXQKL2Rucy1xdWVyeQ'
 
   [static.nextdns]
-  # 45.90.28.0 - dns.nextdns.io (public, no profile ID)
+  # 45.90.28.0 - dns.nextdns.io (публичный сервер без идентификатора профиля)
   stamp = 'sdns://AgcAAAAAAAAACjQ1LjkwLjI4LjAADmRucy5uZXh0ZG5zLmlvCi9kbnMtcXVlcnk'
+
+  [static.opendns]
+  # 208.67.222.222 - doh.opendns.com (Cisco OpenDNS Public)
+  stamp = 'sdns://AgAAAAAAAAAADjIwOC42Ny4yMjIuMjIyAA9kb2gub3BlbmRucy5jb20KL2Rucy1xdWVyeQ'
